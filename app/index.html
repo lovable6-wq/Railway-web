@@ -45,6 +45,7 @@ pre{overflow:auto;max-height:360px;padding:14px;border-radius:14px;background:#0
 <label for="url">URL</label><input id="url" type="url" placeholder="https://ejemplo.com">
 <label for="mode">Extractor</label>
 <select id="mode">
+<option value="preview">PREVIEW pública temporal (10 min, enlace HTTPS + contador)</option>
 <option value="extract-all">TODO (web + source maps + clon + APIs + análisis)</option>
 <option value="extract">Solo web, source maps y repos enlazados</option>
 <option value="clone">Solo clon, APIs, extracción profunda e inteligencia</option>
@@ -72,6 +73,13 @@ pre{overflow:auto;max-height:360px;padding:14px;border-radius:14px;background:#0
 <button id="cancel" class="alt hide">Cancelar</button>
 <button id="download" class="hide">Descargar ZIP</button>
 </div>
+</section>
+
+<section id="pv" class="hide">
+<h2>Preview temporal</h2>
+<input id="pvurl" readonly>
+<div class="row" style="margin-top:10px"><button id="pvcopy">Copiar enlace</button><button id="pvopen" class="alt">Abrir</button></div>
+<p id="pvtime" class="note" style="font-size:16px"></p>
 </section>
 
 <section id="results" class="hide">
@@ -155,8 +163,27 @@ async function watch(id) {
   }
 }
 
+let pvTimer = 0;
+function showPreview(pv) {
+  clearInterval(pvTimer); show('pv', !!pv);
+  if (!pv) return;
+  $('pvurl').value = pv.url;
+  $('pvopen').onclick = () => window.open(pv.url, '_blank');
+  $('pvcopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(pv.url); } catch (e) { $('pvurl').select(); document.execCommand('copy'); }
+    $('pvcopy').textContent = 'Copiado'; setTimeout(() => $('pvcopy').textContent = 'Copiar enlace', 1500);
+  };
+  const tick = () => {
+    const s = Math.round(pv.expires_at - Date.now() / 1000);
+    $('pvtime').textContent = s > 0 ? 'Expira en ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : 'Preview expirada y eliminada.';
+    if (s <= 0) clearInterval(pvTimer);
+  };
+  tick(); pvTimer = setInterval(tick, 1000);
+}
+
 async function openResults(id) {
   const data = await get('/jobs/' + id + '/results');
+  showPreview(data.report && data.report.preview);
   allFiles = data.files;
   $('analysis').textContent = JSON.stringify(data.analysis, null, 2);
   const report = Object.assign({}, data.report);
