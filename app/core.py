@@ -137,7 +137,8 @@ def pack(files: dict, report: dict) -> bytes:
 
 def analyze_source(blob: bytes):
     files, total = {}, 0
-    report = {"files": [], "excluded": [], "env_names": set(), "routes": [], "dependencies": {}}
+    report = {"files": [], "excluded": [], "env_names": set(), "routes": [], "dependencies": {},
+              "database": [], "config": []}
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
         for i in z.infolist():
             n = i.filename
@@ -150,6 +151,11 @@ def analyze_source(blob: bytes):
             text = data.decode(errors="ignore"); base = n.rsplit("/", 1)[-1]
             report["env_names"].update(ENV.findall(text))
             report["routes"] += [{"method": m, "path": p, "file": n} for m, p in ROUTE.findall(text)]
+            if re.search(r"(^|/)(schema\.prisma|migrations?/.+|[^/]+\.sql|models?\.py|alembic\.ini|knexfile\.\w+|drizzle\.config\.\w+)$", n):
+                report["database"].append(n)
+            if base in ("Dockerfile", "docker-compose.yml", "railway.json", "railway.toml", "Procfile", "vercel.json", "netlify.toml",
+                        ".env.example", "nginx.conf", "next.config.js", "vite.config.ts", "vite.config.js") or ".github/workflows/" in n:
+                report["config"].append(n)
             if base == "package.json":
                 try: report["dependencies"][n] = json.loads(text).get("dependencies", {})
                 except (ValueError, AttributeError): report["dependencies"][n] = "unreadable"

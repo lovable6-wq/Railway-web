@@ -10,6 +10,7 @@ from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
 from .core import (MAX_FILE, MAX_TOTAL, NOT_A_PAGE, analyze_source, check_url,
                     find_repo_links, pack, proxy, redact, same_site_links)
+from . import preview
 from .sourcemaps import decode_data_uri, recover_source_map
 
 API_KEY = os.environ["API_KEY"]
@@ -40,7 +41,9 @@ async def life(app):
         state["browser"] = await p.chromium.launch(
             proxy={"server": state["proxy"], "bypass": "<-loopback>"},
             args=["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])
+        janitor = asyncio.create_task(preview.janitor())
         yield
+        janitor.cancel()
     server.close()
 
 app = FastAPI(title="Source Extractor API", lifespan=life)
@@ -138,8 +141,11 @@ async def _recover_map(ctx, map_ref, bundle_url, host, files, total, page_report
 async def _crawl_page(ctx, url, files, total, top_report, want_extras):
     """One rendered page: its metadata, every network response, and (page 1 only) the
     linked-repo and leak scans, which are site-wide rather than per-page."""
-    page, seen_resp = await ctx.new_page(), []
+    page, seen_resp, js_errors, failed = await ctx.new_page(), [], [], []
     page.on("response", lambda r: seen_resp.append(r))
+    page.on("pageerror", lambda e: js_errors.append(str(e)[:300]) if len(js_errors) < 50 else None)
+    page.on("console", lambda c: js_errors.append("console.error: " + c.text[:300]) if c.type == "error" and len(js_errors) < 50 else None)
+    page.on("requestfailed", lambda r: failed.append({"url": r.url.split("?")[0], "type": r.resource_type, "error": (r.failure or "")[:100]}) if len(failed) < 100 else None)
     try:
         await page.goto(url, wait_until="load", timeout=45000)
         for _ in range(6):
@@ -150,6 +156,7 @@ async def _crawl_page(ctx, url, files, total, top_report, want_extras):
             except Exception: pass
         page_report = {"url": page.url, "title": await page.title(), "network": [], "errors": [], "source_maps": []}
         page_report["page"] = await page.evaluate(PAGE_JS)
+        page_report["js_errors"], page_report["failed_requests"] = js_errors, failed
 
         def save(u, data):
             nonlocal total
@@ -329,3 +336,6 @@ def home(): return FileResponse(Path(__file__).with_name("index.html"))
 
 from .v1 import router  # noqa: E402  (needs the objects defined above)
 app.include_router(router)
+app.include_router(preview.public)
+from .integrations import router as integrations_router  # noqa: E402
+app.include_router(integrations_router)
