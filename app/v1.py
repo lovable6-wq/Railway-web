@@ -53,7 +53,7 @@ def technologies(): return sorted(set(TECH.values()))
 @router.get("/docs", include_in_schema=False)
 def docs(): return RedirectResponse("/docs")
 
-async def run_clone(url: str, max_pages: int):
+async def run_clone(url: str, max_pages: int, redact: bool = True):
     with tempfile.TemporaryDirectory() as tmp:
         env = {k: v for k, v in os.environ.items() if k != "API_KEY" and not k.endswith("_TOKEN")}
         env["EGRESS_PROXY"] = m.state["proxy"]
@@ -71,7 +71,7 @@ async def run_clone(url: str, max_pages: int):
             if not f.is_file() or f.is_symlink(): continue
             name, size = f.relative_to(tmp).as_posix(), f.stat().st_size
             if size > m.MAX_FILE * 4 or total + size > m.MAX_TOTAL: skipped.append(name); continue
-            total += size; files[name] = m.redact(f.read_bytes())
+            total += size; files[name] = m.redact(f.read_bytes()) if redact else f.read_bytes()
         report = json.loads(m.redact(files.get("manifest.json", b"{}")))
         report["skipped_by_size"] = skipped
         return files, report
