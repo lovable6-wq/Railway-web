@@ -5,6 +5,8 @@ from fastapi.responses import RedirectResponse
 from . import main as m
 from .analysis import TECH, analyze
 from .full import extract_all
+from .detect import diagnose
+from . import preview
 
 router = APIRouter(prefix="/api/v1")
 guard = [Depends(m.auth)]
@@ -23,7 +25,8 @@ def load(job: str) -> dict:
 @router.get("/jobs/{job}/results", dependencies=guard)
 def results(job: str):
     files = load(job)
-    return {"report": m.result(job)["report"], "analysis": analyze(files),
+    report = m.result(job)["report"]
+    return {"report": report, "analysis": analyze(files), "diagnostics": diagnose(files, report or {}),
             "files": [{"path": n, "bytes": len(d)} for n, d in files.items()]}
 
 @router.get("/jobs/{job}/files", dependencies=guard)
@@ -32,6 +35,12 @@ def view(job: str, path: str):
     if data is None: raise HTTPException(404, "no such file")
     if b"\0" in data[:2000]: return {"binary": True, "text": ""}
     return {"binary": False, "text": data[:200_000].decode(errors="replace")}
+
+@router.post("/jobs/{job}/preview", dependencies=guard)
+def make_preview(job: str):
+    return preview.create(job, load(job))
+
+router.include_router(preview.admin, dependencies=guard)
 
 @router.post("/jobs/{job}/cancel", dependencies=guard)
 def cancel(job: str):
