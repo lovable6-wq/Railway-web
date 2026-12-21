@@ -22,6 +22,8 @@ def create(files: dict[str, bytes], source: str) -> dict:
     site = {n[5:]: d for n, d in files.items() if n.startswith("site/")}
     if not any(n.endswith((".html", ".htm")) for n in site):
         raise RuntimeError("la extraccion no produjo paginas HTML para previsualizar")
+    if sum(1 for k in meta if alive(k)) >= MAX_ACTIVE:
+        raise RuntimeError("demasiadas previews activas; espera a que expire alguna")
     pid = secrets.token_urlsafe(16)
     d = ROOT / pid
     for name, data in site.items():
@@ -31,6 +33,16 @@ def create(files: dict[str, bytes], source: str) -> dict:
     meta[pid] = {"expires": time.time() + TTL, "source": source}
     (d / ".expires").write_text(str(meta[pid]["expires"]))
     return {"id": pid, "path": f"/p/{pid}/", "expires_at": meta[pid]["expires"], "ttl": TTL, "files": len(site)}
+
+MAX_ACTIVE = int(os.getenv("PREVIEW_MAX_ACTIVE", "50"))
+ATTR = re.compile(r"""((?:src|href|action|poster|data-src|data-href)\s*=\s*["'])/(?!/|p/)""", re.I)
+CSSURL = re.compile(r"""(url\(\s*["']?)/(?!/|p/)""", re.I)
+
+def rewrite(text: str, pid: str, html: bool) -> str:
+    """Prefija con /p/<id>/ las rutas absolutas del sitio para que cada preview sea independiente."""
+    pre = f"/p/{pid}/"
+    text = CSSURL.sub(lambda m: m.group(1) + pre, text)
+    return ATTR.sub(lambda m: m.group(1) + pre, text) if html else text
 
 def alive(pid: str) -> bool:
     e = meta.get(pid, {}).get("expires")
@@ -80,10 +92,12 @@ def serve(pid: str, rel: str, request: Request):
     headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
     ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
     if f.suffix in (".html", ".htm"):
-        html = f.read_text(errors="replace")
+        html = rewrite(f.read_text(errors="replace"), pid, True)
         b = BANNER % (meta[pid]["expires"], pid)
         html = re.sub(r"</body>", lambda _: b + "</body>", html, count=1, flags=re.I) if re.search(r"</body>", html, re.I) else html + b
         r = HTMLResponse(html, headers=headers)
+    elif f.suffix == ".css":
+        r = Response(rewrite(f.read_text(errors="replace"), pid, False), media_type=ctype, headers=headers)
     else:
         r = FileResponse(f, media_type=ctype, headers=headers)
     r.set_cookie("pv", pid, max_age=TTL, path="/", samesite="lax", secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https")
@@ -112,12 +126,26 @@ async def make_preview(q: "m.Web", request: Request):
     except (ValueError, OSError) as e: raise HTTPException(400, str(e))
     base = base_url(request)
     async def work():
-        files, report = await run_clone(q.url, q.max_pages)
+        # La copia servida conserva las respuestas tal cual (la redaccion rompe JSON publico como la config de Firebase);
+        # el ZIP del trabajo se redacta igual que siempre.
+        files, report = await run_clone(q.url, q.max_pages, redact=False)
         pv = await asyncio.to_thread(create, files, q.url)
+        files = {n: m.redact(d) for n, d in files.items()}
         pv["url"] = base + pv["path"]; pv["provider"] = "railway"
         report["preview"] = pv
         return files, report
     return m.start(q.url.split("?")[0], work, q.webhook, 900)
+
+@router.get("/api/v1/previews", dependencies=[Depends(m.auth)])
+def list_previews(request: Request):
+    return [{"id": k, "url": base_url(request) + f"/p/{k}/", "source": v["source"],
+             "remaining": max(0, int(v["expires"] - time.time()))} for k, v in meta.items() if alive(k)]
+
+@router.delete("/api/v1/previews/{pid}", dependencies=[Depends(m.auth)])
+def delete_preview(pid: str):
+    if not ID.fullmatch(pid) or not (ROOT / pid).is_dir(): raise HTTPException(404, "no such preview")
+    shutil.rmtree(ROOT / pid, ignore_errors=True); meta.pop(pid, None)
+    return {"deleted": pid}
 
 @router.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def absolute_fallback(path: str, request: Request):
@@ -127,3 +155,14 @@ def absolute_fallback(path: str, request: Request):
     if ref: pid = ref.group(1)
     if not pid or not ID.fullmatch(pid) or not alive(pid): raise HTTPException(404, "not found")
     return serve(pid, path, request)
+
+@router.api_route("/{path:path}", methods=["POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+def no_backend(path: str, request: Request):
+    """Formularios/APIs de la copia: la preview es solo frontend, no hay backend que los reciba."""
+    pid = request.cookies.get("pv")
+    ref = re.search(r"/p/([A-Za-z0-9_-]{16,40})/", request.headers.get("referer", ""))
+    if (ref or pid) and alive(ref.group(1) if ref else pid):
+        return JSONResponse({"error": "preview_frontend_only",
+                             "detail": "Esta preview es una copia del frontend; el backend original no esta incluido."}, 501)
+    raise HTTPException(404, "not found")
+
