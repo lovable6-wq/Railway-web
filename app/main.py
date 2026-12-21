@@ -36,12 +36,14 @@ slots, tasks, hits, state = asyncio.Semaphore(MAX_CONCURRENT), set(), {}, {}
 async def life(app):
     server = await asyncio.start_server(proxy, "127.0.0.1", 0)
     state["proxy"] = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    from .preview import janitor
+    jan = asyncio.create_task(janitor())
     async with async_playwright() as p:
         state["browser"] = await p.chromium.launch(
             proxy={"server": state["proxy"], "bypass": "<-loopback>"},
             args=["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])
         yield
-    server.close()
+    jan.cancel(); server.close()
 
 app = FastAPI(title="Source Extractor API", lifespan=life)
 ORIGINS = [o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
@@ -329,3 +331,5 @@ def home(): return FileResponse(Path(__file__).with_name("index.html"))
 
 from .v1 import router  # noqa: E402  (needs the objects defined above)
 app.include_router(router)
+from .preview import router as preview_router  # noqa: E402
+app.include_router(preview_router)  # al final: incluye el fallback de rutas absolutas
