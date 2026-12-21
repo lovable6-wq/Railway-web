@@ -1,0 +1,17 @@
+services:
+  extractor:
+    build: .
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      API_KEY: ${API_KEY:?define API_KEY en .env}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
+      BITBUCKET_TOKEN: ${BITBUCKET_TOKEN:-}
+    volumes:
+      - datos:/data
+    shm_size: 1gb
+    restart: unless-stopped
+volumes:
+  datos:

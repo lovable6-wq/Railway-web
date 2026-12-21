@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ultimate Source Extractor X</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,Arial,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:#f4f5ff;background:radial-gradient(ellipse at 15% 5%,#5942a8 0,transparent 42%),radial-gradient(ellipse at 90% 75%,#075c70 0,transparent 40%),#080a13;padding:18px 12px}
+main{width:min(820px,100%);margin:auto}
+h1{font-size:clamp(22px,5vw,34px);margin:8px 0 18px}
+h2{font-size:17px;margin:0 0 10px}
+section{background:#ffffff0f;border:1px solid #ffffff2b;border-radius:22px;padding:18px;margin-bottom:14px}
+label{display:block;font-size:13px;color:#d8dcf0;margin:10px 0 6px}
+input,select{width:100%;height:48px;border-radius:14px;border:1px solid #ffffff2d;background:#080b16;color:#fff;padding:0 14px;font-size:16px}
+input[type=file]{padding:12px}
+button{min-height:46px;border:0;border-radius:14px;font-weight:800;font-size:14px;cursor:pointer;color:#090b16;background:linear-gradient(100deg,#a99aff,#67e6ed);padding:0 14px}
+button:disabled{opacity:.5;cursor:wait}
+button.alt{background:#ffffff14;color:#fff;border:1px solid #ffffff2b}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+.wide{width:100%;margin-top:14px}
+.hide{display:none}
+#status{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+pre{overflow:auto;max-height:360px;padding:14px;border-radius:14px;background:#070912;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.list{max-height:320px;overflow:auto;margin-top:8px}
+.list button{display:block;width:100%;text-align:left;margin-bottom:5px;font-weight:400;font-size:12px;overflow-wrap:anywhere;padding:8px 12px}
+.note{color:#aeb5ce;font-size:12px;line-height:1.5}
+</style>
+</head>
+<body><main>
+<h1>Source Extractor X</h1>
+
+<section>
+<label for="api">URL de la API (vacío si es este mismo servidor)</label>
+<input id="api" type="url" placeholder="https://mi-api.ejemplo.com">
+<label for="key">API key</label>
+<input id="key" type="password" autocomplete="off">
+<div class="row" style="margin-top:14px">
+<button data-tab="site">Sitio web</button>
+<button class="alt" data-tab="repo">Repositorio</button>
+<button class="alt" data-tab="zip">ZIP de código</button>
+</div>
+
+<div id="tab-site">
+<label for="url">URL</label><input id="url" type="url" placeholder="https://ejemplo.com">
+<label for="mode">Extractor</label>
+<select id="mode">
+<option value="extract-all">TODO (web + source maps + clon + APIs + análisis)</option>
+<option value="extract">Solo web, source maps y repos enlazados</option>
+<option value="clone">Solo clon, APIs, extracción profunda e inteligencia</option>
+</select>
+<label for="pages">Páginas máximas (1 a 100)</label><input id="pages" type="number" min="1" max="100" value="20">
+</div>
+
+<div id="tab-repo" class="hide">
+<label for="host">Plataforma</label>
+<select id="host"><option value="github">GitHub</option><option value="gitlab">GitLab</option><option value="bitbucket">Bitbucket</option></select>
+<label for="repo">Repositorio (dueño/nombre)</label><input id="repo" placeholder="usuario/proyecto">
+<label for="ref">Rama, tag o commit (opcional)</label><input id="ref">
+</div>
+
+<div id="tab-zip" class="hide"><label for="file">Archivo .zip (máx. 60 MB)</label><input id="file" type="file" accept=".zip"></div>
+
+<button id="go" class="wide">EXTRAER</button>
+<p class="note">Una URL solo entrega lo que el navegador puede recibir. El código privado del servidor se obtiene con Repositorio o ZIP.</p>
+</section>
+
+<section>
+<h2>Estado</h2>
+<div id="status" role="status">Listo.</div>
+<div class="row" style="margin-top:12px">
+<button id="cancel" class="alt hide">Cancelar</button>
+<button id="download" class="hide">Descargar ZIP</button>
+</div>
+</section>
+
+<section id="results" class="hide">
+<h2>Archivos</h2>
+<input id="filter" placeholder="Filtrar: .tsx, _recovered_sources, apis…">
+<div id="files" class="list"></div>
+<pre id="viewer">Toca un archivo para verlo.</pre>
+<h2>Análisis</h2><pre id="analysis"></pre>
+<h2>Informe</h2><pre id="report"></pre>
+</section>
+
+<section>
+<h2>Historial</h2>
+<button id="refresh" class="alt">Cargar historial</button>
+<div id="history" class="list"></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let tab = 'site', current = null, allFiles = [], watching = 0;
+$('api').value = sessionStorage.getItem('api_url') || '';
+$('api').onchange = () => sessionStorage.setItem('api_url', $('api').value.trim());
+$('key').value = sessionStorage.getItem('api_key') || '';
+$('key').onchange = () => sessionStorage.setItem('api_key', $('key').value.trim());
+
+async function call(path, options = {}) {
+  const headers = Object.assign({'x-api-key': $('key').value.trim()}, options.headers || {});
+  const r = await fetch($('api').value.trim().replace(/\/+$/, '') + '/api/v1' + path, Object.assign({}, options, {headers}));
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    throw Error(typeof j.detail === 'string' ? j.detail : 'Error HTTP ' + r.status);
+  }
+  return r;
+}
+const get = async (path, options) => (await call(path, options)).json();
+const post = (path, body) => get(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+const say = text => { $('status').textContent = text; };
+const show = (id, on) => $(id).classList.toggle('hide', !on);
+
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('alt', x !== b));
+  ['site', 'repo', 'zip'].forEach(t => show('tab-' + t, t === tab));
+});
+
+async function createJob() {
+  if (tab === 'repo') {
+    return post('/repositories/import', {host: $('host').value, repo: $('repo').value.trim(), ref: $('ref').value.trim()});
+  }
+  if (tab === 'zip') {
+    const f = $('file').files[0];
+    if (!f) throw Error('Elige un archivo .zip');
+    const data = new FormData();
+    data.append('file', f);
+    return get('/source/analyze', {method: 'POST', body: data});
+  }
+  const url = $('url').value.trim();
+  if (!/^https?:\/\//i.test(url)) throw Error('La URL debe empezar con http:// o https://');
+  const pages = Math.min(100, Math.max(1, parseInt($('pages').value, 10) || 20));
+  return post('/' + $('mode').value, {url: url, max_pages: pages});
+}
+
+async function watch(id) {
+  const turn = ++watching;
+  current = id;
+  show('results', false); show('download', false);
+  while (turn === watching) {
+    const job = await get('/jobs/' + id);
+    if (turn !== watching) return;
+    const stage = job.report && job.report.stage ? '\n' + job.report.stage : '';
+    say('Trabajo: ' + id + '\nEstado: ' + job.status + stage);
+    const active = job.status === 'queued' || job.status === 'running';
+    show('cancel', active);
+    $('go').disabled = active;
+    if (!active) {
+      if (job.status === 'done') await openResults(id);
+      else if (job.report) say($('status').textContent + '\n' + (job.report.error || ''));
+      return;
+    }
+    await new Promise(r => setTimeout(r, 2500));
+  }
+}
+
+async function openResults(id) {
+  const data = await get('/jobs/' + id + '/results');
+  allFiles = data.files;
+  $('analysis').textContent = JSON.stringify(data.analysis, null, 2);
+  const report = Object.assign({}, data.report);
+  delete report.analysis;
+  $('report').textContent = JSON.stringify(report, null, 2).slice(0, 100000);
+  const failed = Object.entries(report.extractors || {}).filter(e => e[1].status === 'error');
+  say($('status').textContent + '\n' + allFiles.length + ' archivos recuperados.' +
+      failed.map(e => '\nFalló el extractor ' + e[0] + ': ' + e[1].error).join(''));
+  $('viewer').textContent = 'Toca un archivo para verlo.';
+  renderFiles();
+  show('results', true); show('download', true);
+}
+
+function item(text, onclick) {
+  const b = document.createElement('button');
+  b.className = 'alt';
+  b.textContent = text;
+  b.onclick = () => Promise.resolve(onclick()).catch(e => say('Error: ' + e.message));
+  return b;
+}
+
+function renderFiles() {
+  const q = $('filter').value.toLowerCase();
+  const match = allFiles.filter(f => f.path.toLowerCase().includes(q));
+  $('files').replaceChildren(...match.slice(0, 500).map(f => item(f.path + ' (' + f.bytes + ' B)', async () => {
+    const d = await get('/jobs/' + current + '/files?path=' + encodeURIComponent(f.path));
+    $('viewer').textContent = d.binary ? 'Archivo binario: descarga el ZIP.' : d.text;
+  })));
+  if (match.length > 500) $('files').append('Hay ' + match.length + ' archivos; usa el filtro.');
+}
+$('filter').oninput = renderFiles;
+
+$('go').onclick = async () => {
+  sessionStorage.setItem('api_key', $('key').value.trim());
+  $('go').disabled = true;
+  say('Creando trabajo…');
+  try { await watch((await createJob()).id); }
+  catch (e) { say('Error: ' + e.message); $('go').disabled = false; }
+};
+$('cancel').onclick = async () => {
+  try {
+    await get('/jobs/' + current + '/cancel', {method: 'POST'});
+    watching++;
+    say('Trabajo cancelado.');
+    show('cancel', false);
+    $('go').disabled = false;
+  } catch (e) { say('Error: ' + e.message); }
+};
+$('download').onclick = async () => {
+  try {
+    const blob = await (await call('/jobs/' + current + '/download')).blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'source-extractor-' + current + '.zip';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  } catch (e) { say('Error: ' + e.message); }
+};
+$('refresh').onclick = async () => {
+  try {
+    const rows = await get('/jobs');
+    $('history').replaceChildren(...rows.map(r => item(r[2] !== undefined ? r[2] + ' · ' + r[3] : r.target + ' · ' + r.status,
+      () => watch(r.id || r[0]))));
+  } catch (e) { say('Error: ' + e.message); }
+};
+</script>
+</body></html>
